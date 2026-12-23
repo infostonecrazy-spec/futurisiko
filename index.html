@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>FutuRisiKo! — Controller</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+  body { background: #071321; color: #f1f5f9; padding: 14px; min-height: 100vh; }
+  .card { background: #0f243d; border: 1px solid rgba(56,189,248,0.35); border-radius: 14px; padding: 16px; margin-bottom: 12px; }
+  h1 { font-size: 24px; text-align: center; margin-bottom: 8px; }
+  h1 span { color: #f43f5e; }
+  label { display: block; font-size: 13px; color: #94a3b8; margin: 10px 0 4px; }
+  input, select, button {
+    width: 100%; padding: 13px; border-radius: 10px; border: 1px solid rgba(56,189,248,0.4);
+    background: #08182b; color: #fff; font-size: 16px; font-weight: 700;
+  }
+  button.primary { background: linear-gradient(135deg, #0ea5e9, #2563eb); border: none; margin-top: 12px; }
+  button.danger { background: linear-gradient(135deg, #f43f5e, #be123c); border: none; margin-top: 10px; }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+  .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 800; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+  <h1>futu<span>RisiKo!</span></h1>
+
+  <div id="view-join" class="card">
+    <label>Codice stanza sul proiettore</label>
+    <input id="inp-code" placeholder="ES. ABCD" style="text-transform:uppercase;text-align:center;font-size:22px;letter-spacing:4px;">
+    <label>Il tuo nome</label>
+    <input id="inp-name" placeholder="Marco">
+    <button class="primary" id="btn-join">ENTRA IN PARTITA</button>
+    <p id="join-err" style="color:#f43f5e;font-size:13px;margin-top:8px;text-align:center;"></p>
+  </div>
+
+  <div id="view-game" class="hidden">
+    <div class="card" style="display:flex;justify-content:space-between;align-items:center;">
+      <span id="me-badge" class="badge"></span>
+      <span id="me-stats" style="font-size:14px;font-weight:700;"></span>
+    </div>
+
+    <div id="view-wait" class="card" style="text-align:center;color:#94a3b8;">
+      In attesa del turno sul proiettore...
+    </div>
+
+    <!-- FASE PRODUTTIVA SIMULTANEA -->
+    <div id="view-prod" class="card hidden">
+      <h2 style="font-size:18px;margin-bottom:6px;">Fase Produttiva — PP: <span id="pp-left">0</span></h2>
+      <label>Territorio di terra</label>
+      <select id="prod-land"></select>
+      <div class="row">
+        <button id="add-tank">🚜 +1 Carro (1 PP)</button>
+        <button id="add-plane">✈️ +1 Aereo (2 PP)</button>
+      </div>
+      <label>Area di mare (per sottomarino)</label>
+      <select id="prod-sea"></select>
+      <button id="add-sub" style="margin-top:8px;">🛥️ +1 Sottomarino (5 PP)</button>
+      <div id="prod-summary" style="font-size:12px;color:#cbd5e1;margin-top:10px;line-height:1.4;"></div>
+      <button class="primary" id="btn-prod-send">CONFERMA PRODUZIONE</button>
+    </div>
+
+    <!-- FASE OPERATIVA -->
+    <div id="view-op" class="card hidden">
+      <h2 style="font-size:18px;margin-bottom:6px;">È il tuo turno operativo!</h2>
+      <label>Tipo di unità</label>
+      <select id="op-type">
+        <option value="tank">🚜 Carri armati</option>
+        <option value="plane">✈️ Aerei</option>
+        <option value="sub">🛥️ Sottomarini</option>
+      </select>
+      <label>Partenza</label>
+      <select id="op-from"></select>
+      <label>Destinazione</label>
+      <select id="op-to"></select>
+      <label>Quantità</label>
+      <input id="op-count" type="number" min="1" value="1">
+      <button class="primary" id="btn-op-move">INVIA MOVIMENTO</button>
+      <button class="danger" id="btn-op-end">FINE MOVIMENTI &amp; COMBATTI</button>
+    </div>
+  </div>
+
+<script>
+let peer, conn, myId = null, myState = null, myOrders = { land: {}, sea: {} }, ppLeft = 0;
+
+document.getElementById('btn-join').onclick = () => {
+  const code = document.getElementById('inp-code').value.trim().toUpperCase();
+  const name = document.getElementById('inp-name').value.trim() || 'Giocatore';
+  if (!code) return;
+  peer = new Peer();
+  peer.on('open', () => {
+    conn = peer.connect('FUTURISIKO-' + code);
+    conn.on('open', () => conn.send({ type: 'join', name }));
+    conn.on('data', msg => {
+      if (msg.type === 'joined') {
+        myId = msg.playerId;
+        document.getElementById('view-join').classList.add('hidden');
+        document.getElementById('view-game').classList.remove('hidden');
+        const b = document.getElementById('me-badge');
+        b.textContent = msg.name; b.style.background = msg.color;
+      } else if (msg.type === 'state') {
+        myState = msg.state;
+        updateUI();
+      }
+    });
+    conn.on('error', () => document.getElementById('join-err').textContent = 'Errore di connessione.');
+  });
+};
+
+function updateUI() {
+  if (!myState || !myId) return;
+  const me = myState.players.find(p => p.id === myId);
+  if (!me) return;
+  document.getElementById('me-stats').textContent = `${me.count}/${myState.goal} terr. • ${me.pp} PP`;
+
+  ['view-wait','view-prod','view-op'].forEach(id => document.getElementById(id).classList.add('hidden'));
+
+  if (myState.phase === 'gameover') {
+    const w = document.getElementById('view-wait');
+    w.classList.remove('hidden'); w.innerHTML = `<h2>🏆 Vince ${myState.winner}!</h2>`;
+    return;
+  }
+
+  if (myState.phase === 'prod' && !me.ready) {
+    document.getElementById('view-prod').classList.remove('hidden');
+    if (document.getElementById('prod-land').options.length === 0 || ppLeft === 0 && Object.keys(myOrders.land).length === 0 && Object.keys(myOrders.sea).length === 0) {
+      ppLeft = me.pp;
+      myOrders = { land: {}, sea: {} };
+    }
+    const ownedLands = myState.landMeta.filter(l => myState.lands[l.id].owner === myId);
+    document.getElementById('prod-land').innerHTML = ownedLands.map(l => `<option value="${l.id}">${l.name}</option>`).join('');
+    const adjSeas = myState.seaMeta.filter(s => s.lands.some(lid => myState.lands[lid].owner === myId));
+    document.getElementById('prod-sea').innerHTML = adjSeas.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+    renderProdSummary();
+  } else if (myState.phase === 'op' && myState.activeId === myId) {
+    document.getElementById('view-op').classList.remove('hidden');
+    populateOpSelects();
+  } else {
+    document.getElementById('view-wait').classList.remove('hidden');
+  }
+}
+
+function renderProdSummary() {
+  document.getElementById('pp-left').textContent = ppLeft;
+  const parts = [];
+  for (const [lid, o] of Object.entries(myOrders.land)) {
+    const nm = myState.landMeta.find(x => x.id === lid)?.name || lid;
+    parts.push(`${nm}: ${o.tanks||0}🚜 ${o.planes||0}✈️`);
+  }
+  for (const [sid, c] of Object.entries(myOrders.sea)) {
+    const nm = myState.seaMeta.find(x => x.id === sid)?.name || sid;
+    parts.push(`${nm}: ${c}🛥️`);
+  }
+  document.getElementById('prod-summary').innerHTML = parts.length ? parts.join('<br>') : 'Nessuna unità aggiunta.';
+}
+
+document.getElementById('add-tank').onclick = () => {
+  if (ppLeft < 1) return;
+  const lid = document.getElementById('prod-land').value;
+  myOrders.land[lid] = myOrders.land[lid] || {tanks:0, planes:0};
+  myOrders.land[lid].tanks++; ppLeft -= 1; renderProdSummary();
+};
+document.getElementById('add-plane').onclick = () => {
+  if (ppLeft < 2) return;
+  const lid = document.getElementById('prod-land').value;
+  myOrders.land[lid] = myOrders.land[lid] || {tanks:0, planes:0};
+  myOrders.land[lid].planes++; ppLeft -= 2; renderProdSummary();
+};
+document.getElementById('add-sub').onclick = () => {
+  if (ppLeft < 5) return;
+  const sid = document.getElementById('prod-sea').value;
+  myOrders.sea[sid] = (myOrders.sea[sid] || 0) + 1; ppLeft -= 5; renderProdSummary();
+};
+document.getElementById('btn-prod-send').onclick = () => {
+  conn.send({ type: 'prod_submit', orders: myOrders });
+  myOrders = { land: {}, sea: {} }; ppLeft = 0;
+  document.getElementById('view-prod').classList.add('hidden');
+  document.getElementById('view-wait').classList.remove('hidden');
+};
+
+function populateOpSelects() {
+  const type = document.getElementById('op-type').value;
+  const fromSel = document.getElementById('op-from');
+  if (type === 'sub') {
+    const seas = myState.seaMeta.filter(s => (myState.seas[s.id]?.subs[myId] || 0) > 0);
+    fromSel.innerHTML = seas.map(s => `<option value="${s.id}">${s.name} (${myState.seas[s.id].subs[myId]})</option>`).join('');
+  } else {
+    const lands = myState.landMeta.filter(l => myState.lands[l.id].owner === myId && (type==='tank'?myState.lands[l.id].tanks:myState.lands[l.id].planes) > 0);
+    fromSel.innerHTML = lands.map(l => `<option value="${l.id}">${l.name} (${type==='tank'?myState.lands[l.id].tanks:myState.lands[l.id].planes})</option>`).join('');
+  }
+  updateOpTo();
+}
+function updateOpTo() {
+  const type = document.getElementById('op-type').value;
+  const from = document.getElementById('op-from').value;
+  const toSel = document.getElementById('op-to');
+  if (!from) { toSel.innerHTML = ''; return; }
+  if (type === 'sub') {
+    const s = myState.seaMeta.find(x => x.id === from);
+    toSel.innerHTML = (s?.adj || []).map(id => `<option value="${id}">${myState.seaMeta.find(x=>x.id===id)?.name||id}</option>`).join('');
+  } else {
+    const l = myState.landMeta.find(x => x.id === from);
+    const dest = new Set(l?.adj || []);
+    // Sottomarino amico fermo nell'area di mare adiacente abilita lo sbarco anfibio
+    myState.seaMeta.forEach(s => {
+      if (s.lands.includes(from) && (myState.seas[s.id]?.subs[myId] || 0) > 0) {
+        s.lands.forEach(lid => { if (lid !== from) dest.add(lid); });
+      }
+    });
+    toSel.innerHTML = [...dest].map(id => {
+      const target = myState.landMeta.find(x => x.id === id);
+      const isMine = myState.lands[id]?.owner === myId;
+      return `<option value="${id}">${isMine ? '🛡️' : '⚔️'} ${target?.name || id}</option>`;
+    }).join('');
+  }
+}
+document.getElementById('op-type').onchange = populateOpSelects;
+document.getElementById('op-from').onchange = updateOpTo;
+
+document.getElementById('btn-op-move').onclick = () => {
+  conn.send({
+    type: 'op_move',
+    unitType: document.getElementById('op-type').value,
+    from: document.getElementById('op-from').value,
+    to: document.getElementById('op-to').value,
+    count: parseInt(document.getElementById('op-count').value, 10) || 1
+  });
+};
+document.getElementById('btn-op-end').onclick = () => conn.send({ type: 'op_end_moves' });
+</script>
+</body>
+</html>
